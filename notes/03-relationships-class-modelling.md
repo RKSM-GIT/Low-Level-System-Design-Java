@@ -12,18 +12,20 @@
 | **Realization** | *implements* | — | `A ┄┄▷ I` | `implements` |
 
 ```java
-class Report  { void print(Printer p) { p.print(this); } }       // dependency
-
-class Student { private Teacher mentor; }                         // association
-
-class Team {                                                       // aggregation
-    private final List<Player> players;
-    Team(List<Player> players) { this.players = players; }        // players exist outside team
+class OrderService {                                              // dependency
+    String print(Order o, InvoiceFormatter f) { return f.format(o); }  // used, not stored
 }
 
-class House {                                                      // composition
-    private final List<Room> rooms = new ArrayList<>();
-    House() { rooms.add(new Room("Kitchen")); }                    // rooms die with house
+class Invoice { private final Customer customer; }                // association
+
+class Playlist {                                                  // aggregation
+    private final List<Song> songs;
+    Playlist(List<Song> songs) { this.songs = songs; }            // songs live in the library too
+}
+
+class Order {                                                     // composition
+    private final List<OrderLine> lines = new ArrayList<>();
+    void add(Product p, int qty) { lines.add(new OrderLine(p, qty)); }  // lines die with order
 }
 ```
 **Interview tip:** Aggregation vs composition = *"If I delete the parent, does the child still make sense?"*

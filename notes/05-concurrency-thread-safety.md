@@ -48,15 +48,24 @@
 
 ### ConcurrentHashMap — atomic methods (memorise)
 ```java
-ConcurrentHashMap<String, Integer> m = new ConcurrentHashMap<>();
-m.putIfAbsent(k, v);                                  // insert if missing
-m.computeIfAbsent(k, key -> new ArrayList<>());       // lazy init, atomic
-m.compute(k, (key, old) -> old == null ? 1 : old + 1);// atomic update
-m.merge(k, 1, Integer::sum);                          // counter, atomic
-m.remove(k, expectedV);  m.replace(k, oldV, newV);    // conditional (CAS-like)
+var requests = new ConcurrentHashMap<String, Integer>();              // userId → request count
+requests.merge(userId, 1, Integer::sum);                              // atomic counter (rate limiter)
+requests.compute(userId, (id, n) -> n == null ? 1 : n + 1);           // atomic update
 
-// ❌ NOT atomic — race between get and put
-if (!m.containsKey(k)) m.put(k, v);
+var sessions = new ConcurrentHashMap<String, List<Session>>();
+sessions.computeIfAbsent(userId, id -> new CopyOnWriteArrayList<>()).add(session); // lazy init
+
+var processed = new ConcurrentHashMap<String, PaymentResult>();
+processed.putIfAbsent(idempotencyKey, result);                        // insert only if missing
+
+var seats = new ConcurrentHashMap<String, SeatStatus>();
+seats.replace(seatId, SeatStatus.AVAILABLE, SeatStatus.LOCKED);       // conditional (CAS-like)
+seats.remove(seatId, SeatStatus.LOCKED);                              // remove only if value matches
+
+// ❌ NOT atomic: two users can both pass the check and both "get" the seat
+if (!holds.containsKey(seatId)) holds.put(seatId, userId);
+// ✅ exactly one winner
+boolean won = holds.putIfAbsent(seatId, userId) == null;     // holds: CHM<String, String>
 ```
 > CHM: no `null` keys/values. Iteration is weakly consistent (no `ConcurrentModificationException`). Keep `compute` lambdas short — they hold a bin lock.
 
@@ -82,12 +91,15 @@ if (!m.containsKey(k)) m.put(k, v);
 
 ### synchronized
 ```java
-public synchronized void book() { ... }          // locks `this`
-public static synchronized void f() { ... }      // locks Class object
+public synchronized void debit(Money amt) { ... }   // locks `this`
+public static synchronized void reload() { ... }     // locks Class object
 
 private final Object lock = new Object();         // ✅ private lock (callers can't grab it)
-void book() {
-    synchronized (lock) { /* critical section */ }
+void debit(long paise) {
+    synchronized (lock) {                          // check + update must be one step
+        if (balance < paise) throw new InsufficientFundsException();
+        balance -= paise;
+    }
 }
 ```
 
@@ -128,23 +140,25 @@ void add(Movie m) {
 }
 ```
 
-### Condition (wait / notify with ReentrantLock)
+### Condition (wait / notify with ReentrantLock): connection pool
 ```java
+private final Deque<Connection> idle = new ArrayDeque<>();
 private final Lock lock = new ReentrantLock();
-private final Condition notEmpty = lock.newCondition();
+private final Condition available = lock.newCondition();
 
-T take() throws InterruptedException {
+Connection borrow() throws InterruptedException {
     lock.lock();
     try {
-        while (queue.isEmpty()) notEmpty.await();   // ALWAYS while, never if (spurious wakeups)
-        return queue.poll();
+        while (idle.isEmpty()) available.await();   // ALWAYS while, never if (spurious wakeups)
+        return idle.pop();
     } finally { lock.unlock(); }
 }
-void put(T t) {
+void release(Connection c) {
     lock.lock();
-    try { queue.add(t); notEmpty.signal(); } finally { lock.unlock(); }
+    try { idle.push(c); available.signal(); } finally { lock.unlock(); }
 }
 // synchronized equivalent: while(cond) wait();  ...  notifyAll();
+// In real code a BlockingQueue does this for you
 ```
 
 ### Atomic + CAS loop
@@ -156,22 +170,23 @@ private final AtomicReference<SeatStatus> status = new AtomicReference<>(SeatSta
 boolean lock() { return status.compareAndSet(SeatStatus.AVAILABLE, SeatStatus.LOCKED); } // atomic check-then-act
 ```
 
-### Semaphore
+### Semaphore: cap concurrent calls to a payment gateway
 ```java
-private final Semaphore slots = new Semaphore(10);   // 10 permits
-void use() throws InterruptedException {
-    slots.acquire();
-    try { work(); } finally { slots.release(); }
+private final Semaphore permits = new Semaphore(10);   // max 10 in flight
+PaymentResult charge(PaymentRequest req) throws InterruptedException {
+    if (!permits.tryAcquire(1, TimeUnit.SECONDS)) throw new GatewayBusyException();
+    try { return gateway.charge(req); }
+    finally { permits.release(); }
 }
 ```
 
 ### volatile + double-checked singleton
 ```java
-private static volatile Lot instance;                // volatile is REQUIRED here
-static Lot get() {
+private static volatile ParkingLot instance;         // volatile is REQUIRED here
+static ParkingLot get() {
     if (instance == null) {
-        synchronized (Lot.class) {
-            if (instance == null) instance = new Lot();
+        synchronized (ParkingLot.class) {
+            if (instance == null) instance = new ParkingLot();
         }
     }
     return instance;
@@ -252,8 +267,8 @@ Other liveness issues: **livelock** (keep retrying in sync → add jitter), **st
 ```java
 // Fixed pool for CPU work; virtual threads (Java 21) for blocking I/O
 try (ExecutorService pool = Executors.newFixedThreadPool(4)) {          // Java 19+: AutoCloseable
-    Future<Integer> f = pool.submit(() -> compute());
-    int r = f.get(2, TimeUnit.SECONDS);
+    Future<Invoice> f = pool.submit(() -> generateInvoice(order));
+    Invoice invoice = f.get(2, TimeUnit.SECONDS);
 }   // close() = shutdown + wait
 
 try (var ex = Executors.newVirtualThreadPerTaskExecutor()) {

@@ -9,7 +9,7 @@
 | New pricing / fee rule | `PricingStrategy` (Strategy) |
 | New payment method | `PaymentMethod` + Factory/registry |
 | New notification channel | `NotificationSender` + Observer |
-| Optional add-ons | Decorator |
+| Add retry / caching / logging | Decorator |
 | New lifecycle state | State classes / enum transitions |
 | New vehicle / product type | Interface/abstract base + factory, enum for size |
 | New storage (DB vs memory) | `Repository` interface |

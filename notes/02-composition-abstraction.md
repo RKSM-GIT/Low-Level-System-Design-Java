@@ -14,32 +14,41 @@
 2. Parent is designed for extension (or `abstract`).
 3. You want to reuse the *contract and* most of the behaviour.
 
-### Combinatorial explosion example
+### Combinatorial explosion: notifications
+Channels (Email, SMS, Push) × delivery policy (instant, scheduled, batched).
 ```java
-// ❌ inheritance: every combo is a class
-class Duck {}  class FlyingQuackingDuck extends Duck {}  class RubberSqueakDuck extends Duck {} ...
+// ❌ inheritance: every combination is a class (3 × 3 = 9, and growing)
+class EmailNotification {}
+class ScheduledEmailNotification extends EmailNotification {}
+class BatchedSmsNotification extends SmsNotification {}  // ...
 
-// ✅ composition: behaviours are parts → N + M classes, not N × M
-interface FlyBehavior   { void fly(); }
-interface QuackBehavior { void quack(); }
+// ✅ composition: two independent parts → 3 + 3 classes
+interface Channel        { void send(Message m); }              // Email, Sms, Push
+interface DeliveryPolicy { void deliver(Message m, Channel c); } // Instant, Scheduled, Batched
 
-class Duck {
-    private FlyBehavior fly;               // has-a
-    private final QuackBehavior quack;
-    Duck(FlyBehavior f, QuackBehavior q) { fly = f; quack = q; }
-    void performFly() { fly.fly(); }       // delegation
-    void setFly(FlyBehavior f) { fly = f; } // swap at runtime
+class Notifier {
+    private final Channel channel;                  // has-a
+    private DeliveryPolicy policy;
+    Notifier(Channel c, DeliveryPolicy p) { channel = c; policy = p; }
+    void notify(Message m) { policy.deliver(m, channel); }      // delegation
+    void setPolicy(DeliveryPolicy p) { policy = p; }            // swap at runtime
 }
 ```
 
-### Fragile base class
+### Fragile base class: double audit logs
 ```java
-class CountingSet<E> extends HashSet<E> {
-    int count;
-    @Override public boolean add(E e)  { count++; return super.add(e); }
-    @Override public boolean addAll(Collection<? extends E> c) { count += c.size(); return super.addAll(c); }
-}   // ❌ HashSet.addAll calls add() → double count. Fix: wrap a Set (composition) and forward.
+class OrderRepository {
+    void save(Order o)           { /* INSERT */ }
+    void saveAll(List<Order> os) { os.forEach(this::save); }    // internal detail
+}
+class AuditedOrderRepository extends OrderRepository {
+    @Override void save(Order o)           { audit(o); super.save(o); }
+    @Override void saveAll(List<Order> os) { os.forEach(this::audit); super.saveAll(os); }
+}   // ❌ saveAll → super.saveAll → this.save → every order audited TWICE
 ```
+Fix: make `OrderRepository` an interface and **wrap** it (composition). The wrapper no longer depends on how the other class calls itself.
+
+**Same mistake in the JDK:** `Stack extends Vector` (so you can insert into the middle of a stack), `Properties extends Hashtable`.
 
 ---
 
@@ -54,13 +63,22 @@ class CountingSet<E> extends HashSet<E> {
 | Use for | **Capability / contract** ("can do") | **Shared base + template** ("is a kind of") |
 
 ```java
-interface PaymentMethod { boolean pay(double amt); }          // contract
+interface PaymentGateway { PaymentResult charge(Money amount, String orderId); }   // contract
 
-abstract class Vehicle {                                       // shared state + template
-    protected final String plate;
-    protected Vehicle(String plate) { this.plate = plate; }
-    abstract VehicleSize size();
+abstract class HttpPaymentGateway implements PaymentGateway {     // shared state + template
+    protected final HttpClient http;
+    protected HttpPaymentGateway(HttpClient http) { this.http = http; }
+
+    public final PaymentResult charge(Money amount, String orderId) {   // fixed skeleton
+        HttpRequest req = buildRequest(amount, orderId);
+        return parse(sendWithRetry(req));
+    }
+    protected abstract HttpRequest buildRequest(Money amount, String orderId);
+    protected abstract PaymentResult parse(HttpResponse<String> res);
+    private HttpResponse<String> sendWithRetry(HttpRequest req) { ... }  // shared code
 }
+class RazorpayGateway extends HttpPaymentGateway { ... }
+class StripeGateway   extends HttpPaymentGateway { ... }
 ```
 **Default:** start with an interface. Add an abstract base *behind* it only if implementations duplicate code.
 
@@ -68,14 +86,14 @@ abstract class Vehicle {                                       // shared state +
 
 ## Abstraction & Encapsulation (the basics they will poke)
 - **Encapsulation** = hide *state*; expose *behaviour*. `private` fields, no setters by default, validate in constructor.
-- **Abstraction** = hide *how*; expose *what*. Callers use `PaymentMethod`, not `RazorpayClient`.
+- **Abstraction** = hide *how*; expose *what*. Callers use `PaymentGateway`, not the Razorpay SDK.
 - **Polymorphism** = one call, many behaviours (`method overriding` → runtime; `overloading` → compile time).
 
 ```java
 // Tell, don't ask
-// ❌ if (account.getBalance() >= amt) account.setBalance(account.getBalance() - amt);
+// ❌ if (wallet.getBalance() >= amt) wallet.setBalance(wallet.getBalance() - amt);
 // ✅
-account.withdraw(amt);   // object guards its own invariant
+wallet.debit(amt);   // wallet guards its own invariant (balance never negative)
 ```
 
 ### Immutability (cheap thread safety + fewer bugs)
