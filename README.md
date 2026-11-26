@@ -4,6 +4,10 @@ A growing collection of low-level design (LLD) problems implemented in Java, bui
 
 Each project folder has its own `README.md` covering the requirements, class design, design decisions, thread-safety notes and possible extensions.
 
+## Revision notes
+
+Quick-revision theory notes (SOLID, patterns, class modelling, thread safety, interview playbook) live in [notes/](notes). Start with [notes/README.md](notes/README.md).
+
 ## Problems
 
 | Problem | Highlights | Patterns |
@@ -18,6 +22,7 @@ New problems are added regularly.
 <problem-name>/
   README.md     requirements, design, trade-offs
   src/          Java source
+notes/          theory notes for quick revision
 extra/          notes and prompt templates
 ```
 
