@@ -23,7 +23,6 @@ New problems are added regularly.
   README.md     requirements, design, trade-offs
   src/          Java source
 notes/          theory notes for quick revision
-extra/          notes and prompt templates
 ```
 
 ## Running
