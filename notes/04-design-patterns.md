@@ -171,20 +171,45 @@ orders.subscribe(analytics::track);     // new reaction = no change in OrderServ
 ---
 
 ## 4. Decorator
-**Problem:** add retry, caching, logging, metrics in any combination without a subclass per combo. **Solves:** OCP + composition.
+**Problem:** add retry, logging, rate limiting, caching to a class **without editing it** and without a subclass per combination. **Solves:** OCP + SRP via composition.
 
+### Without it
 ```java
-interface PaymentGateway { PaymentResult charge(PaymentRequest req); }
+// ❌ A: everything inside the gateway → mixed responsibilities, repeated in every provider
+class StripeGateway implements PaymentGateway {
+    public PaymentResult charge(PaymentRequest req) {
+        log.info(...);                      // logging
+        for (int i = 0; i < 3; i++) {       // retry
+            ... actual Stripe call ...      // the only Stripe-specific part
+        }
+    }
+}   // Razorpay copies the same logging + retry
 
-class StripeGateway implements PaymentGateway { ... }          // real work
+// ❌ B: inheritance → one class per combination, per provider
+class LoggingStripeGateway extends StripeGateway {}
+class RetryingStripeGateway extends StripeGateway {}
+class LoggingRetryingStripeGateway extends StripeGateway {}   // ...same again for Razorpay
+```
+
+### With it
+```java
+interface PaymentGateway {
+    PaymentResult charge(PaymentRequest req);
+    void refund(String transactionId);
+}
+class StripeGateway implements PaymentGateway { ... }          // only Stripe logic
 
 abstract class GatewayDecorator implements PaymentGateway {    // IS-A gateway and HAS-A gateway
     protected final PaymentGateway inner;
-    GatewayDecorator(PaymentGateway inner) { this.inner = inner; }
+    protected GatewayDecorator(PaymentGateway inner) { this.inner = inner; }
+    // forward everything by default; subclasses override only what they enhance
+    public PaymentResult charge(PaymentRequest req) { return inner.charge(req); }
+    public void refund(String txnId) { inner.refund(txnId); }
 }
+
 class RetryingGateway extends GatewayDecorator {
     RetryingGateway(PaymentGateway g) { super(g); }
-    public PaymentResult charge(PaymentRequest req) {
+    @Override public PaymentResult charge(PaymentRequest req) {
         for (int attempt = 1; ; attempt++) {
             try { return inner.charge(req); }                  // same idempotency key each try
             catch (TransientException e) { if (attempt == 3) throw e; }
@@ -193,21 +218,42 @@ class RetryingGateway extends GatewayDecorator {
 }
 class LoggingGateway extends GatewayDecorator {
     LoggingGateway(PaymentGateway g) { super(g); }
-    public PaymentResult charge(PaymentRequest req) {
-        log.info("charging {}", req.orderId());
-        PaymentResult r = inner.charge(req);
-        log.info("result {}", r.status());
-        return r;
+    @Override public PaymentResult charge(PaymentRequest req) {
+        log.info("charging " + req.orderId());                 // before
+        PaymentResult result = inner.charge(req);              // delegate
+        log.info("result " + result.status());                 // after
+        return result;
+    }
+}
+class RateLimitedGateway extends GatewayDecorator {
+    private final Semaphore permits = new Semaphore(10);       // max 10 calls in flight
+    RateLimitedGateway(PaymentGateway g) { super(g); }
+    @Override public PaymentResult charge(PaymentRequest req) {
+        if (!permits.tryAcquire()) throw new GatewayBusyException();
+        try { return inner.charge(req); }
+        finally { permits.release(); }
     }
 }
 
-PaymentGateway gateway = new LoggingGateway(new RetryingGateway(new StripeGateway()));
-// order matters: this logs once; swap the wrappers to log every attempt
+// stack what you need, per provider, in the factory / composition root
+PaymentGateway stripe   = new LoggingGateway(new RetryingGateway(new StripeGateway()));
+PaymentGateway razorpay = new LoggingGateway(new RateLimitedGateway(new RazorpayGateway()));
 ```
-**Java's own:** `new BufferedReader(new InputStreamReader(socket.getInputStream()))`, `Collections.synchronizedList(list)`.
-**Use in LLD:** retry/cache/log/rate-limit wrappers around a service or repository, add-on charges on a booking.
 
-> Decorator vs Proxy: same shape. Decorator **adds** behaviour; Proxy **controls access** (lazy, auth, remote, cache).
+**Call flow (outside → in):** `Logging → Retrying → Stripe`, result travels back out.
+
+| Order | Behaviour |
+|---|---|
+| `Logging(Retrying(Stripe))` | Logs **once** per payment |
+| `Retrying(Logging(Stripe))` | Logs **every attempt** |
+
+**Why it wins:** N features = N classes that work with **every** provider. Add metrics = 1 new class, 0 edits. Each is unit-testable with a fake `inner`.
+
+- **Java's own:** `new BufferedReader(new InputStreamReader(socket.getInputStream()))`, `Collections.synchronizedList(list)`.
+- **Use in LLD:** retry/cache/log/rate-limit around a service or repository; add-on charges (tax, convenience fee) on a price calculator.
+- **Skip it** when there is one fixed behaviour that never combines. Costs: many small objects, order bugs, deeper stack traces.
+- **vs Proxy:** same shape. Decorator **adds** behaviour; Proxy **controls access** (lazy load, auth, remote).
+- **vs Strategy:** strategy **replaces** the core algorithm; decorator **wraps around** it.
 
 ---
 
@@ -352,6 +398,7 @@ Factory   → choose+build in 1 place (gateway by order.provider)
             use when: runtime choice, many callers, complex build
 Observer  → 1 event, N listeners   (order placed → mail, stock)
 Decorator → wrap & add, same iface (Logging(Retrying(Stripe)))
+            outer runs first; order changes behaviour
 State     → state object decides   (order: created→paid→shipped)
 Builder   → many optional params   (builder(required).opt().build())
 Strategy≈State shape; Decorator≈Proxy shape — know the intent difference
