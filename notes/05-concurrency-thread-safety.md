@@ -9,6 +9,24 @@
 | **Visibility** | Thread B never sees A's write (CPU cache) | `volatile`, lock, atomic, `final` |
 | **Ordering** | Reordering; half-built object seen | happens-before via lock / volatile / `final` |
 
+### Terms: CHM and CAS
+- **CHM** = `ConcurrentHashMap`: a thread-safe `HashMap` that locks only a small part (one bin), not the whole map.
+- **CAS** = **Compare-And-Swap**: one atomic CPU instruction: *"set to NEW only if the value is still EXPECTED, else return false"*. No lock, no waiting. Powers `Atomic*` classes (CHM uses it too).
+
+```java
+AtomicLong balance = new AtomicLong(1000);          // wallet
+
+boolean debit(long amt) {
+    while (true) {
+        long old = balance.get();                    // 1. read
+        if (old < amt) return false;                 // 2. check
+        if (balance.compareAndSet(old, old - amt))   // 3. write only if nobody changed it
+            return true;                             //    else loop and retry
+    }
+}
+```
+**Use CAS** for a single variable with short updates. **Use a lock** when several fields must change together, or contention is heavy (retries waste CPU).
+
 ---
 
 ## 1. ⭐ TEMPLATE — convert any LLD code to thread-safe (6 steps)
@@ -45,6 +63,53 @@
 | Hot counter (many writers) | `LongAdder` | Metrics; read rarely |
 | Object ref swap | `AtomicReference<T>` | CAS on state |
 | `boolean` flag | `volatile boolean` / `AtomicBoolean` | stop flag / once-only |
+
+### Blocking vs non-blocking queue
+**Both are thread-safe.** The difference: **what happens to the thread when the queue is empty (or full)?**
+
+| | `BlockingQueue` | `ConcurrentLinkedQueue` |
+|---|---|---|
+| Take from empty | `take()` **sleeps** until an item arrives | `poll()` returns `null` immediately |
+| Add to full | `put()` **sleeps** until there is space | Never full (unbounded) |
+| Backpressure | ✅ if bounded | ❌ can grow until out of memory |
+| Inside | Locks + conditions | CAS (lock-free) |
+| Ask yourself | Consumer has nothing else to do → **wait** | Thread must **never wait** |
+
+**Use case 1, blocking: order emails.** Workers should sleep until there is an order.
+```java
+BlockingQueue<Order> emails = new ArrayBlockingQueue<>(1000);
+
+emails.put(order);                         // checkout thread: waits if 1000 are pending
+while (true) mailer.send(emails.take());   // worker thread: sleeps while empty, uses no CPU
+```
+```java
+// ❌ same worker with ConcurrentLinkedQueue → busy-waiting, burns CPU on an empty queue
+while (true) {
+    Order o = queue.poll();
+    if (o != null) mailer.send(o);
+}
+```
+
+**Use case 2, non-blocking: API metrics.** Request threads record and move on; a scheduled job drains every second.
+```java
+Queue<Metric> metrics = new ConcurrentLinkedQueue<>();
+
+metrics.offer(metric);                     // request thread: never waits
+
+scheduler.scheduleAtFixedRate(() -> {      // runs every second
+    Metric m;
+    while ((m = metrics.poll()) != null) exporter.send(m);   // stops when empty
+}, 1, 1, TimeUnit.SECONDS);
+```
+
+**`BlockingQueue` also has non-waiting methods:**
+
+| | Waits forever | Waits up to a timeout | Returns at once |
+|---|---|---|---|
+| Add | `put(x)` | `offer(x, 1, SECONDS)` | `offer(x)` → `false` if full |
+| Remove | `take()` | `poll(1, SECONDS)` | `poll()` → `null` if empty |
+
+`ArrayBlockingQueue`: fixed array, capacity required, one lock. `LinkedBlockingQueue`: linked nodes, separate put/take locks, **unbounded unless you pass a capacity**.
 
 ### ConcurrentHashMap — atomic methods (memorise)
 ```java
@@ -328,6 +393,8 @@ Unsafe = shared + mutable + unsynchronised. Kill one.
 Order of preference: immutable > confined > concurrent collection/atomic > lock
 HashMap→CHM | List(observers)→COWAL | Queue→BlockingQueue | count→AtomicLong
 check-then-act → CHM.compute / replace(k,old,new) / AtomicReference.CAS / lock
+CHM = ConcurrentHashMap | CAS = "set new only if still expected" (lock-free)
+BlockingQueue: empty/full → thread sleeps (workers) | ConcurrentLinkedQueue: null at once, never waits
 synchronized = default | ReentrantLock = tryLock/timeout/Condition | RWLock = read-heavy
 lock(); try { } finally { unlock(); }
 Multi-lock → sort by id. while(!cond) await(). Never I/O inside lock.
